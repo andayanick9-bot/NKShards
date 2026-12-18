@@ -1,0 +1,4 @@
+# Seconds a player must stay in an AFK zone to get a reward
+interval-seconds: 30
+# Shards given each time
+shards-per-reward: 1

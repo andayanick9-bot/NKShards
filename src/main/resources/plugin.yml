@@ -1,0 +1,12 @@
+name: NKShards
+version: '1.0'
+main: me.nk.nkshards.NKShards
+api-version: '1.21'
+commands:
+  nk:
+    description: NKShards commands
+    aliases: ['/nk']
+permissions:
+  nkshards.admin:
+    default: op
+    

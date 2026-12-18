@@ -1,0 +1,279 @@
+package me.nk.nkshards;
+
+import org.bukkit.*;
+import org.bukkit.boss.BarColor;
+import org.bukkit.boss.BarStyle;
+import org.bukkit.boss.BossBar;
+import org.bukkit.command.Command;
+import org.bukkit.command.CommandSender;
+import org.bukkit.configuration.ConfigurationSection;
+import org.bukkit.configuration.file.YamlConfiguration;
+import org.bukkit.entity.Player;
+import org.bukkit.event.EventHandler;
+import org.bukkit.event.Listener;
+import org.bukkit.event.block.Action;
+import org.bukkit.event.player.PlayerInteractEvent;
+import org.bukkit.event.player.PlayerQuitEvent;
+import org.bukkit.inventory.EquipmentSlot;
+import org.bukkit.inventory.ItemStack;
+import org.bukkit.inventory.meta.ItemMeta;
+import org.bukkit.persistence.PersistentDataType;
+import org.bukkit.plugin.java.JavaPlugin;
+
+import net.md_5.bungee.api.ChatMessageType;
+import net.md_5.bungee.api.chat.TextComponent;
+
+import java.io.File;
+import java.io.IOException;
+import java.util.*;
+
+public class NKShards extends JavaPlugin implements Listener {
+
+    private static final String PREFIX = "§d§lNKShards §8» §f";
+    private static final String[] RAINBOW = {"§c", "§6", "§e", "§a", "§b", "§9", "§d"};
+    private static final BarColor[] BAR_COLORS = {BarColor.RED, BarColor.YELLOW,
+            BarColor.GREEN, BarColor.BLUE, BarColor.PURPLE, BarColor.PINK};
+    private static final int STEP = 4; // ticks between animation frames
+
+    private final Map<UUID, Location> pos1 = new HashMap<>();
+    private final Map<UUID, Location> pos2 = new HashMap<>();
+    private final Map<UUID, Integer> progress = new HashMap<>();
+    private final Map<UUID, BossBar> bars = new HashMap<>();
+    private File dataFile;
+    private YamlConfiguration data;
+    private NamespacedKey wandKey;
+    private int frame = 0;
+
+    @Override
+    public void onEnable() {
+        saveDefaultConfig();
+        dataFile = new File(getDataFolder(), "data.yml");
+        data = YamlConfiguration.loadConfiguration(dataFile);
+        wandKey = new NamespacedKey(this, "wand");
+        getServer().getPluginManager().registerEvents(this, this);
+        getServer().getScheduler().runTaskTimer(this, this::tick, STEP, STEP);
+        getServer().getScheduler().runTaskTimer(this, this::saveData, 1200, 1200);
+    }
+
+    @Override
+    public void onDisable() {
+        bars.values().forEach(BossBar::removeAll);
+        saveData();
+    }
+
+    private void saveData() {
+        try {
+            data.save(dataFile);
+        } catch (IOException e) {
+            getLogger().severe("Could not save data.yml: " + e.getMessage());
+        }
+    }
+
+    // ---------- AFK countdown ----------
+
+    private void tick() {
+        frame++;
+        int needed = Math.max(1, getConfig().getInt("interval-seconds", 30)) * 20;
+        for (Player p : getServer().getOnlinePlayers()) {
+            UUID id = p.getUniqueId();
+            if (!inZone(p.getLocation())) {
+                stop(id);
+                continue;
+            }
+            int time = progress.getOrDefault(id, 0) + STEP;
+            if (time >= needed) {
+                int amount = getConfig().getInt("shards-per-reward", 1);
+                addShards(id, amount);
+                p.sendMessage(PREFIX + "§a§l+" + amount + " Shard! §7Total: §e" + getShards(id));
+                p.playSound(p.getLocation(), Sound.ENTITY_EXPERIENCE_ORB_PICKUP, 1f, 1f);
+                p.getWorld().spawnParticle(Particle.HEART, p.getLocation().add(0, 2, 0), 8, 0.4, 0.3, 0.4);
+                time = 0;
+            }
+            progress.put(id, time);
+            animate(p, time, needed);
+        }
+    }
+
+    private void animate(Player p, int time, int needed) {
+        BossBar bar = bars.computeIfAbsent(p.getUniqueId(), k -> {
+            BossBar b = Bukkit.createBossBar("", BarColor.PURPLE, BarStyle.SEGMENTED_10);
+            b.addPlayer(p);
+            return b;
+        });
+        int left = (needed - time + 19) / 20;
+        double done = (double) time / needed;
+        bar.setTitle(RAINBOW[frame % RAINBOW.length] + "§lNKShards §f§l" + left + "s §7| §e§l"
+                + getShards(p.getUniqueId()) + " Shards");
+        bar.setProgress(Math.min(1.0, done));
+        bar.setColor(BAR_COLORS[(frame / 2) % BAR_COLORS.length]);
+
+        // Rainbow hearts that fill up and wave, like a colorful Wither health bar
+        int filled = (int) (done * 10);
+        StringBuilder hearts = new StringBuilder();
+        for (int i = 0; i < 10; i++) {
+            if (i < filled) hearts.append(RAINBOW[(i + frame) % RAINBOW.length]).append("❤");
+            else if (i == filled) hearts.append(frame % 2 == 0 ? "§f§l❤§r" : "§7❤");
+            else hearts.append("§8❤");
+        }
+        p.spigot().sendMessage(ChatMessageType.ACTION_BAR, TextComponent.fromLegacyText(hearts.toString()));
+    }
+
+    private void stop(UUID id) {
+        progress.remove(id);
+        BossBar bar = bars.remove(id);
+        if (bar != null) bar.removeAll();
+    }
+
+    @EventHandler
+    public void onQuit(PlayerQuitEvent e) {
+        stop(e.getPlayer().getUniqueId());
+    }
+
+    private boolean inZone(Location l) {
+        ConfigurationSection zones = data.getConfigurationSection("zones");
+        if (zones == null) return false;
+        int x = l.getBlockX(), y = l.getBlockY(), z = l.getBlockZ();
+        for (String name : zones.getKeys(false)) {
+            ConfigurationSection s = zones.getConfigurationSection(name);
+            if (s == null || !l.getWorld().getName().equals(s.getString("world"))) continue;
+            // +3 on top so standing on the selected floor still counts
+            if (x >= s.getInt("minX") && x <= s.getInt("maxX")
+                    && y >= s.getInt("minY") && y <= s.getInt("maxY") + 3
+                    && z >= s.getInt("minZ") && z <= s.getInt("maxZ")) return true;
+        }
+        return false;
+    }
+
+    private int getShards(UUID id) {
+        return data.getInt("shards." + id);
+    }
+
+    private void addShards(UUID id, int amount) {
+        data.set("shards." + id, Math.max(0, getShards(id) + amount));
+    }
+
+    // ---------- Wand ----------
+
+    @EventHandler
+    public void onWand(PlayerInteractEvent e) {
+        ItemStack item = e.getItem();
+        if (e.getHand() != EquipmentSlot.HAND || item == null || !item.hasItemMeta()) return;
+        if (!item.getItemMeta().getPersistentDataContainer().has(wandKey, PersistentDataType.BYTE)) return;
+        Player p = e.getPlayer();
+        if (!p.hasPermission("nkshards.admin") || e.getClickedBlock() == null) return;
+        if (e.getAction() == Action.LEFT_CLICK_BLOCK) {
+            setPos(p, pos1, 1, e.getClickedBlock().getLocation());
+            e.setCancelled(true);
+        } else if (e.getAction() == Action.RIGHT_CLICK_BLOCK) {
+            setPos(p, pos2, 2, e.getClickedBlock().getLocation());
+            e.setCancelled(true);
+        }
+    }
+
+    private void setPos(Player p, Map<UUID, Location> map, int n, Location l) {
+        map.put(p.getUniqueId(), l);
+        p.sendMessage(PREFIX + "Position " + n + " set: §e" + l.getBlockX() + ", " + l.getBlockY() + ", " + l.getBlockZ());
+    }
+
+    // ---------- Commands ----------
+
+    @Override
+    public boolean onCommand(CommandSender sender, Command cmd, String label, String[] args) {
+        List<String> a = new ArrayList<>(Arrays.asList(args));
+        // "shards" is optional: /nk shards wand = /nk wand
+        if (!a.isEmpty() && a.get(0).equalsIgnoreCase("shards")) a.remove(0);
+        String sub = a.isEmpty() ? "help" : a.get(0).toLowerCase();
+
+        if (sub.equals("bal")) {
+            if (sender instanceof Player p)
+                p.sendMessage(PREFIX + "You have §e§l" + getShards(p.getUniqueId()) + " §fshards.");
+            return true;
+        }
+        if (!sender.hasPermission("nkshards.admin")) {
+            sender.sendMessage(PREFIX + "Use §e/nk bal §fto see your shards.");
+            return true;
+        }
+        if (sub.equals("reload")) {
+            reloadConfig();
+            sender.sendMessage(PREFIX + "§aConfig reloaded.");
+            return true;
+        }
+        if (sub.equals("time") && a.size() > 1) {
+            try {
+                int seconds = Integer.parseInt(a.get(1));
+                if (seconds < 1) throw new NumberFormatException();
+                getConfig().set("interval-seconds", seconds);
+                saveConfig();
+                progress.clear();
+                sender.sendMessage(PREFIX + "Reward time is now §e" + seconds + "s§f.");
+            } catch (NumberFormatException ex) {
+                sender.sendMessage(PREFIX + "§cEnter a number above 0.");
+            }
+            return true;
+        }
+        if (sub.equals("list")) {
+            ConfigurationSection zones = data.getConfigurationSection("zones");
+            sender.sendMessage(PREFIX + "AFK zones: §e"
+                    + (zones == null ? "none" : String.join(", ", zones.getKeys(false))));
+            return true;
+        }
+        if (sub.equals("delete") && a.size() > 1) {
+            String path = "zones." + a.get(1).toLowerCase();
+            boolean found = data.contains(path);
+            data.set(path, null);
+            saveData();
+            sender.sendMessage(PREFIX + (found ? "§aZone deleted." : "§cZone not found."));
+            return true;
+        }
+        if (!(sender instanceof Player p)) {
+            sender.sendMessage("Run this command in-game.");
+            return true;
+        }
+        switch (sub) {
+            case "wand" -> {
+                ItemStack wand = new ItemStack(Material.GOLDEN_AXE);
+                ItemMeta meta = wand.getItemMeta();
+                meta.setDisplayName("§d§lNKShards Wand");
+                meta.getPersistentDataContainer().set(wandKey, PersistentDataType.BYTE, (byte) 1);
+                wand.setItemMeta(meta);
+                p.getInventory().addItem(wand);
+                p.sendMessage(PREFIX + "Left-click = pos1, Right-click = pos2.");
+            }
+            case "pos1" -> setPos(p, pos1, 1, p.getLocation());
+            case "pos2" -> setPos(p, pos2, 2, p.getLocation());
+            case "set" -> createZone(p, a.size() > 1 ? a.get(1).toLowerCase() : "afk");
+            default -> {
+                p.sendMessage(PREFIX + "§lCommands");
+                p.sendMessage("§e/nk wand §7- get the selection wand");
+                p.sendMessage("§e/nk pos1 §7/ §e/nk pos2 §7- use where you stand");
+                p.sendMessage("§e/nk set afk §7- create the AFK zone");
+                p.sendMessage("§e/nk list §7/ §e/nk delete <name>");
+                p.sendMessage("§e/nk time <seconds> §7/ §e/nk bal §7/ §e/nk reload");
+            }
+        }
+        return true;
+    }
+
+    private void createZone(Player p, String name) {
+        Location a = pos1.get(p.getUniqueId());
+        Location b = pos2.get(p.getUniqueId());
+        if (a == null || b == null || !a.getWorld().equals(b.getWorld())) {
+            p.sendMessage(PREFIX + "§cSet pos1 and pos2 in the same world first.");
+            return;
+        }
+        if (!name.matches("[a-z0-9_-]+")) {
+            p.sendMessage(PREFIX + "§cUse letters and numbers only.");
+            return;
+        }
+        String path = "zones." + name + ".";
+        data.set(path + "world", a.getWorld().getName());
+        data.set(path + "minX", Math.min(a.getBlockX(), b.getBlockX()));
+        data.set(path + "minY", Math.min(a.getBlockY(), b.getBlockY()));
+        data.set(path + "minZ", Math.min(a.getBlockZ(), b.getBlockZ()));
+        data.set(path + "maxX", Math.max(a.getBlockX(), b.getBlockX()));
+        data.set(path + "maxY", Math.max(a.getBlockY(), b.getBlockY()));
+        data.set(path + "maxZ", Math.max(a.getBlockZ(), b.getBlockZ()));
+        saveData();
+        p.sendMessage(PREFIX + "§a§lAFK zone '" + name + "' created!");
+    }
+}

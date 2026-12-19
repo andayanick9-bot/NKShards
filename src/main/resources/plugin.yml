@@ -2,11 +2,17 @@ name: NKShards
 version: '1.0'
 main: me.nk.nkshards.NKShards
 api-version: '1.21'
+softdepend: [PlaceholderAPI]
 commands:
   nk:
     description: NKShards commands
     aliases: ['/nk']
+  nkbalance:
+    description: Show your shards
+    aliases: [balance, bal, shards, shardbal]
+  afkshop:
+    description: Open the AFK shop
+    aliases: [ashop, shardshop]
 permissions:
   nkshards.admin:
     default: op
-    

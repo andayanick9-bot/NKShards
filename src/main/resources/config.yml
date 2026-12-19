@@ -2,3 +2,12 @@
 interval-seconds: 30
 # Shards given each time
 shards-per-reward: 1
+
+# AFK shop prices in shards (minimum 100, anything lower is raised to 100)
+shop-prices:
+  pig: 100
+  skeleton: 150
+  creeper: 250
+  iron_golem: 350
+  enderman: 450
+  blaze: 500

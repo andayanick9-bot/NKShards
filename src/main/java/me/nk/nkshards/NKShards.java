@@ -6,6 +6,14 @@ import org.bukkit.boss.BarStyle;
 import org.bukkit.boss.BossBar;
 import org.bukkit.command.Command;
 import org.bukkit.command.CommandSender;
+import org.bukkit.command.TabCompleter;
+import org.bukkit.block.CreatureSpawner;
+import org.bukkit.entity.EntityType;
+import org.bukkit.event.inventory.InventoryClickEvent;
+import org.bukkit.event.inventory.InventoryDragEvent;
+import org.bukkit.inventory.Inventory;
+import org.bukkit.inventory.InventoryHolder;
+import org.bukkit.inventory.meta.BlockStateMeta;
 import org.bukkit.configuration.ConfigurationSection;
 import org.bukkit.configuration.file.YamlConfiguration;
 import org.bukkit.entity.Player;
@@ -27,7 +35,7 @@ import java.io.File;
 import java.io.IOException;
 import java.util.*;
 
-public class NKShards extends JavaPlugin implements Listener {
+public class NKShards extends JavaPlugin implements Listener, TabCompleter {
 
     private static final String PREFIX = "§d§lNKShards §8» §f";
     private static final String[] RAINBOW = {"§c", "§6", "§e", "§a", "§b", "§9", "§d"};
@@ -44,6 +52,19 @@ public class NKShards extends JavaPlugin implements Listener {
     private NamespacedKey wandKey;
     private int frame = 0;
 
+    // ---------- Shop settings (prices can be changed in config.yml, minimum 100) ----------
+    private static final EntityType[] SHOP_TYPES = {EntityType.PIG, EntityType.SKELETON,
+            EntityType.CREEPER, EntityType.IRON_GOLEM, EntityType.ENDERMAN, EntityType.BLAZE};
+    private static final String[] SHOP_NAMES = {"Pig", "Skeleton", "Creeper", "Iron Golem", "Enderman", "Blaze"};
+    private static final int[] SHOP_DEFAULT = {100, 150, 250, 350, 450, 500};
+    private static final int[] SHOP_SLOTS = {10, 11, 12, 14, 15, 16};
+
+    private static class ShopHolder implements InventoryHolder {
+        Inventory inv;
+        @Override
+        public Inventory getInventory() { return inv; }
+    }
+
     @Override
     public void onEnable() {
         saveDefaultConfig();
@@ -51,6 +72,11 @@ public class NKShards extends JavaPlugin implements Listener {
         data = YamlConfiguration.loadConfiguration(dataFile);
         wandKey = new NamespacedKey(this, "wand");
         getServer().getPluginManager().registerEvents(this, this);
+        getCommand("nk").setTabCompleter(this);
+        if (getServer().getPluginManager().getPlugin("PlaceholderAPI") != null) {
+            new NKExpansion(this).register();
+            getLogger().info("PlaceholderAPI found: %shards_balance% is ready.");
+        }
         getServer().getScheduler().runTaskTimer(this, this::tick, STEP, STEP);
         getServer().getScheduler().runTaskTimer(this, this::saveData, 1200, 1200);
     }
@@ -144,7 +170,13 @@ public class NKShards extends JavaPlugin implements Listener {
         return false;
     }
 
-    private int getShards(UUID id) {
+    public int secondsLeft(UUID id) {
+        if (!progress.containsKey(id)) return -1;
+        int needed = Math.max(1, getConfig().getInt("interval-seconds", 30)) * 20;
+        return (needed - progress.get(id) + 19) / 20;
+    }
+
+    public int getShards(UUID id) {
         return data.getInt("shards." + id);
     }
 
@@ -179,18 +211,48 @@ public class NKShards extends JavaPlugin implements Listener {
 
     @Override
     public boolean onCommand(CommandSender sender, Command cmd, String label, String[] args) {
+        String cn = cmd.getName().toLowerCase();
+        if (cn.equals("nkbalance")) {
+            showBalance(sender);
+            return true;
+        }
+        if (cn.equals("afkshop")) {
+            if (sender instanceof Player sp) openShop(sp);
+            else sender.sendMessage("Run this command in-game.");
+            return true;
+        }
         List<String> a = new ArrayList<>(Arrays.asList(args));
         // "shards" is optional: /nk shards wand = /nk wand
         if (!a.isEmpty() && a.get(0).equalsIgnoreCase("shards")) a.remove(0);
         String sub = a.isEmpty() ? "help" : a.get(0).toLowerCase();
 
-        if (sub.equals("bal")) {
-            if (sender instanceof Player p)
-                p.sendMessage(PREFIX + "You have §e§l" + getShards(p.getUniqueId()) + " §fshards.");
+        if (sub.equals("bal") || sub.equals("ball") || sub.equals("balance")) {
+            showBalance(sender);
+            return true;
+        }
+        if (sub.equals("shop")) {
+            if (sender instanceof Player sp) openShop(sp);
             return true;
         }
         if (!sender.hasPermission("nkshards.admin")) {
             sender.sendMessage(PREFIX + "Use §e/nk bal §fto see your shards.");
+            return true;
+        }
+        if ((sub.equals("give") || sub.equals("take")) && a.size() > 2) {
+            Player target = Bukkit.getPlayerExact(a.get(1));
+            if (target == null) {
+                sender.sendMessage(PREFIX + "§cPlayer must be online.");
+                return true;
+            }
+            try {
+                int n = Integer.parseInt(a.get(2));
+                if (n < 1) throw new NumberFormatException();
+                addShards(target.getUniqueId(), sub.equals("give") ? n : -n);
+                saveData();
+                sender.sendMessage(PREFIX + target.getName() + " now has §e" + getShards(target.getUniqueId()) + " §fshards.");
+            } catch (NumberFormatException ex) {
+                sender.sendMessage(PREFIX + "§cEnter a number above 0.");
+            }
             return true;
         }
         if (sub.equals("reload")) {
@@ -248,7 +310,9 @@ public class NKShards extends JavaPlugin implements Listener {
                 p.sendMessage("§e/nk pos1 §7/ §e/nk pos2 §7- use where you stand");
                 p.sendMessage("§e/nk set afk §7- create the AFK zone");
                 p.sendMessage("§e/nk list §7/ §e/nk delete <name>");
-                p.sendMessage("§e/nk time <seconds> §7/ §e/nk bal §7/ §e/nk reload");
+                p.sendMessage("§e/nk time <seconds> §7/ §e/nk reload");
+                p.sendMessage("§e/nk give <player> <amount> §7/ §e/nk take <player> <amount>");
+                p.sendMessage("§e/balance §7- your shards   §e/afkshop §7- open the shop");
             }
         }
         return true;
@@ -275,5 +339,112 @@ public class NKShards extends JavaPlugin implements Listener {
         data.set(path + "maxZ", Math.max(a.getBlockZ(), b.getBlockZ()));
         saveData();
         p.sendMessage(PREFIX + "§a§lAFK zone '" + name + "' created!");
+    }
+
+    // ---------- Balance, tab complete ----------
+
+    private void showBalance(CommandSender sender) {
+        if (sender instanceof Player p)
+            p.sendMessage(PREFIX + "You have §e§l" + getShards(p.getUniqueId()) + " §fshards.");
+    }
+
+    @Override
+    public List<String> onTabComplete(CommandSender sender, Command cmd, String alias, String[] args) {
+        if (!cmd.getName().equalsIgnoreCase("nk") || args.length != 1) return Collections.emptyList();
+        List<String> subs = sender.hasPermission("nkshards.admin")
+                ? List.of("wand", "pos1", "pos2", "set", "list", "delete", "time", "give", "take", "bal", "shop", "reload")
+                : List.of("bal", "shop");
+        List<String> out = new ArrayList<>();
+        for (String s : subs) if (s.startsWith(args[0].toLowerCase())) out.add(s);
+        return out;
+    }
+
+    // ---------- AFK Shop ----------
+
+    private int price(int i) {
+        String key = "shop-prices." + SHOP_TYPES[i].name().toLowerCase();
+        return Math.max(100, getConfig().getInt(key, SHOP_DEFAULT[i]));
+    }
+
+    private ItemStack spawnerItem(int i) {
+        ItemStack item = new ItemStack(Material.SPAWNER);
+        BlockStateMeta meta = (BlockStateMeta) item.getItemMeta();
+        CreatureSpawner cs = (CreatureSpawner) meta.getBlockState();
+        cs.setSpawnedType(SHOP_TYPES[i]);
+        meta.setBlockState(cs);
+        meta.setDisplayName("§a§l" + SHOP_NAMES[i] + " Spawner");
+        item.setItemMeta(meta);
+        return item;
+    }
+
+    private ItemStack named(Material m, String name, String... lore) {
+        ItemStack item = new ItemStack(m);
+        ItemMeta meta = item.getItemMeta();
+        meta.setDisplayName(name);
+        if (lore.length > 0) meta.setLore(Arrays.asList(lore));
+        item.setItemMeta(meta);
+        return item;
+    }
+
+    private void openShop(Player p) {
+        ShopHolder holder = new ShopHolder();
+        Inventory inv = Bukkit.createInventory(holder, 27, "§d§lAFK Shop");
+        holder.inv = inv;
+        ItemStack pane = named(Material.PURPLE_STAINED_GLASS_PANE, " ");
+        for (int i = 0; i < 27; i++) inv.setItem(i, pane);
+        for (int i = 0; i < SHOP_TYPES.length; i++) {
+            ItemStack display = spawnerItem(i);
+            ItemMeta meta = display.getItemMeta();
+            meta.setLore(Arrays.asList("§7Price: §e§l" + price(i) + " Shards", "", "§aClick to buy!"));
+            display.setItemMeta(meta);
+            inv.setItem(SHOP_SLOTS[i], display);
+        }
+        updateBalanceItem(inv, p);
+        p.openInventory(inv);
+    }
+
+    private void updateBalanceItem(Inventory inv, Player p) {
+        inv.setItem(22, named(Material.NETHER_STAR, "§e§lYour Shards: §f" + getShards(p.getUniqueId())));
+    }
+
+    @EventHandler
+    public void onShopClick(InventoryClickEvent e) {
+        if (!(e.getInventory().getHolder() instanceof ShopHolder)) return;
+        e.setCancelled(true);
+        if (!(e.getWhoClicked() instanceof Player p)) return;
+        if (e.getClickedInventory() == null || e.getClickedInventory() != e.getInventory()) return;
+        for (int i = 0; i < SHOP_SLOTS.length; i++) {
+            if (e.getRawSlot() == SHOP_SLOTS[i]) {
+                buy(p, i, e.getInventory());
+                return;
+            }
+        }
+    }
+
+    @EventHandler
+    public void onShopDrag(InventoryDragEvent e) {
+        if (e.getInventory().getHolder() instanceof ShopHolder) e.setCancelled(true);
+    }
+
+    private void buy(Player p, int i, Inventory inv) {
+        UUID id = p.getUniqueId();
+        int cost = price(i);
+        int have = getShards(id);
+        if (have < cost) {
+            p.sendMessage(PREFIX + "§cNot enough shards! You need §e" + (cost - have) + " §cmore.");
+            p.playSound(p.getLocation(), Sound.ENTITY_VILLAGER_NO, 1f, 1f);
+            return;
+        }
+        if (p.getInventory().firstEmpty() == -1) {
+            p.sendMessage(PREFIX + "§cYour inventory is full!");
+            return;
+        }
+        addShards(id, -cost);
+        p.getInventory().addItem(spawnerItem(i));
+        saveData();
+        updateBalanceItem(inv, p);
+        p.sendMessage(PREFIX + "§aBought §l" + SHOP_NAMES[i] + " Spawner §afor §e" + cost
+                + " §ashards. §7Left: §e" + getShards(id));
+        p.playSound(p.getLocation(), Sound.ENTITY_PLAYER_LEVELUP, 1f, 1.2f);
     }
 }
